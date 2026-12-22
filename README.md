@@ -121,6 +121,9 @@ GitHub Actions akan membangun installer macOS dan Windows, menerbitkan release p
 `docs/release-notes-vX.Y.Z.md` sebagai update log. Pastikan file release notes dibuat sebelum tag
 dipush, dan versinya sudah sama di `package.json`, `src-tauri/Cargo.toml`, dan `src-tauri/tauri.conf.json`, supaya user bisa langsung melihat perubahan dan download asset terbaru.
 
+Untuk mencoba sebelum rilis, jalankan workflow **Release Desktop Apps** secara manual dari sebuah branch. Hasilnya
+installer uji di halaman run tersebut, tanpa menerbitkan apa pun.
+
 ## Roadmap Singkat
 
 - Format rekap tambahan sesuai kebutuhan sekolah.
