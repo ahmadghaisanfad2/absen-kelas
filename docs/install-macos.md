@@ -5,7 +5,7 @@ dengan aman.
 
 ## Kenapa muncul peringatan?
 
-Build macOS Absen Kelas v0.1.x belum ditandatangani dan belum dinotarize oleh Apple. macOS Gatekeeper
+Build macOS Absen Kelas belum ditandatangani dan belum dinotarize oleh Apple. macOS Gatekeeper
 akan menolak aplikasi seperti ini dengan pesan:
 
 > "Absen Kelas" Not Opened
@@ -34,7 +34,7 @@ lalu pilih **Open** lagi pada dialog berikutnya.
 
 ## Opsi terminal untuk pengguna teknis
 
-Jika Anda paham risikonya dan file berasal dari release resmi, atribut quarantine bisa dihapus dengan:
+Kalau kamu paham risikonya dan file berasal dari release resmi, atribut quarantine bisa dihapus dengan:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Absen Kelas.app"
@@ -44,8 +44,8 @@ Setelah itu buka aplikasi dari folder **Applications**.
 
 ## Catatan keamanan
 
-Jalankan cara di atas hanya untuk build yang Anda download dari release resmi atau build sendiri dari
-source code repo ini. Jangan gunakan perintah terminal tersebut untuk aplikasi dari sumber yang tidak
+Jalankan cara di atas hanya untuk build yang kamu download dari release resmi atau build sendiri dari
+source code repo ini. Jangan pakai perintah terminal tersebut untuk aplikasi dari sumber yang tidak
 jelas.
 
 ## Rencana jangka panjang

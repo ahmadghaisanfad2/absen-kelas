@@ -1,220 +1,288 @@
-import ExcelJS from "exceljs";
+import type { CellValue, Workbook, Worksheet } from "exceljs";
+import { addClass, buildDailyRows, buildSummaryRows, classNameById, findClassByName, scheduleForSheet } from "./attendance";
+import { formatLongDate, formatMonth, formatShortDate, monthRange, type DateRange } from "./dates";
+import { genderCode } from "./gender";
 import { makeId } from "./ids";
-import type { AppData, ImportResult, StudentImportRow } from "./types";
-import { buildDailyRows, buildMonthlyRows, classNameById, sortClassGroupsByName } from "./attendance";
+import { STATUSES } from "./status";
+import type { AppData, AttendanceStatus, ClassGroup, Student } from "./types";
 
-function normalizeCell(value: unknown) {
-  return String(value ?? "").trim();
+// ExcelJS besar, jadi baru dimuat saat dibutuhkan.
+async function createWorkbook(): Promise<Workbook> {
+  const { default: ExcelJS } = await import("exceljs");
+  return new ExcelJS.Workbook();
 }
 
-function normalizeRow(row: Record<string, unknown>): StudentImportRow {
-  const lowered = Object.fromEntries(
-    Object.entries(row).map(([key, value]) => [key.trim().toLowerCase().replace(/\s+/g, "_"), value])
-  );
-
-  return {
-    nama_siswa: normalizeCell(lowered.nama_siswa ?? lowered.nama ?? lowered.name),
-    kelas: normalizeCell(lowered.kelas ?? lowered.class),
-    nis: normalizeCell(lowered.nis),
-    jenis_kelamin: normalizeCell(lowered.jenis_kelamin ?? lowered.gender),
-    catatan: normalizeCell(lowered.catatan ?? lowered.note)
-  };
+async function toBytes(workbook: Workbook) {
+  return new Uint8Array(await workbook.xlsx.writeBuffer());
 }
 
-export async function parseStudentWorkbook(file: File): Promise<StudentImportRow[]> {
-  const buffer = await file.arrayBuffer();
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer);
-  const sheet = workbook.worksheets[0];
+// ---------------------------------------------------------------- import siswa
 
-  if (!sheet) {
-    throw new Error("File Excel tidak memiliki sheet.");
+const HEADER_ALIASES = {
+  name: ["nama_siswa", "nama", "nama_lengkap", "nama_santri", "nama_peserta_didik", "name"],
+  className: ["kelas", "rombel", "nama_kelas", "class"],
+  nis: ["nis", "nisn", "no_induk", "nomor_induk"],
+  gender: ["jenis_kelamin", "jk", "l/p", "lp", "gender"],
+  note: ["catatan", "keterangan", "note"]
+} satisfies Record<string, string[]>;
+
+type ImportField = keyof typeof HEADER_ALIASES;
+export type ImportRow = Record<ImportField, string> & { line: number };
+
+/** Sel Excel bisa berisi rumus, tautan, atau teks berformat; ambil teks yang terlihat saja. */
+export function cellText(value: CellValue): string {
+  if (value === null || value === undefined) return "";
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (typeof value !== "object") return String(value).replace(/\s+/g, " ").trim();
+  if ("richText" in value) return value.richText.map((part) => part.text).join("").trim();
+  if ("text" in value) return cellText(value.text as CellValue);
+  if ("result" in value) return cellText(value.result as CellValue);
+  return "";
+}
+
+function findHeader(sheet: Worksheet) {
+  for (let line = 1; line <= Math.min(sheet.rowCount, 15); line += 1) {
+    const columns: Partial<Record<ImportField, number>> = {};
+    sheet.getRow(line).eachCell((cell, column) => {
+      const header = cellText(cell.value).toLowerCase().replace(/[\s*:]+/g, " ").trim().replace(/ /g, "_");
+      for (const field of Object.keys(HEADER_ALIASES) as ImportField[]) {
+        if (HEADER_ALIASES[field].includes(header)) columns[field] ??= column;
+      }
+    });
+    if (columns.name && columns.className) return { line, columns };
+  }
+  return null;
+}
+
+export async function parseStudentFile(contents: ArrayBuffer): Promise<ImportRow[]> {
+  const workbook = await createWorkbook();
+  try {
+    await workbook.xlsx.load(contents);
+  } catch {
+    throw new Error("File tidak bisa dibaca. Pastikan formatnya .xlsx (di Excel: Simpan Sebagai → Excel Workbook).");
   }
 
-  const headers: string[] = [];
-  const rows: StudentImportRow[] = [];
-
-  sheet.eachRow((row, rowNumber) => {
-    const values = row.values as ExcelJS.CellValue[];
-
-    if (rowNumber === 1) {
-      values.slice(1).forEach((value) => headers.push(normalizeCell(value)));
-      return;
-    }
-
-    const rowObject: Record<string, unknown> = {};
-    values.slice(1).forEach((value, index) => {
-      rowObject[headers[index] ?? `kolom_${index + 1}`] = value;
+  for (const sheet of workbook.worksheets) {
+    const header = findHeader(sheet);
+    if (!header) continue;
+    const rows: ImportRow[] = [];
+    sheet.eachRow((row, line) => {
+      if (line <= header.line) return;
+      const read = (field: ImportField) => {
+        const column = header.columns[field];
+        return column ? cellText(row.getCell(column).value) : "";
+      };
+      const item = {
+        line,
+        name: read("name"),
+        className: read("className"),
+        nis: read("nis"),
+        gender: read("gender"),
+        note: read("note")
+      };
+      if (item.name || item.className || item.nis) rows.push(item);
     });
-    rows.push(normalizeRow(rowObject));
-  });
-
-  return rows;
+    if (rows.length === 0) throw new Error("File terbaca, tapi belum ada baris siswa di bawah judul kolom.");
+    return rows;
+  }
+  throw new Error("Kolom nama_siswa dan kelas tidak ditemukan. Pakai template supaya judul kolomnya cocok.");
 }
 
-export function importStudents(data: AppData, rows: StudentImportRow[]): { data: AppData; result: ImportResult } {
-  const nextClasses = [...data.classes];
-  const nextStudents = [...data.students];
-  const errors: string[] = [];
-  let createdClasses = 0;
-  let importedStudents = 0;
-  let skippedRows = 0;
+export interface ImportPlan {
+  data: AppData;
+  added: Student[];
+  newClasses: ClassGroup[];
+  skipped: Array<{ line: number; name: string; reason: string }>;
+}
 
-  rows.forEach((row, index) => {
-    if (!row.nama_siswa || !row.kelas) {
-      skippedRows += 1;
-      errors.push(`Baris ${index + 2}: nama_siswa dan kelas wajib diisi.`);
-      return;
+export function planImport(data: AppData, rows: ImportRow[]): ImportPlan {
+  let next = data;
+  const added: Student[] = [];
+  const newClasses: ClassGroup[] = [];
+  const skipped: ImportPlan["skipped"] = [];
+  const byNis = new Map(data.students.flatMap((student) => (student.nis ? [[student.nis, student] as const] : [])));
+  const nameKey = (classId: string, name: string) => `${classId}\n${name.toLowerCase()}`;
+  const byName = new Map<string, Student>();
+  for (const student of data.students) byName.set(nameKey(student.classId, student.name), student);
+
+  for (const row of rows) {
+    const skip = (reason: string) => skipped.push({ line: row.line, name: row.name || "(tanpa nama)", reason });
+    if (!row.name) {
+      skip("Nama siswa kosong");
+      continue;
     }
-
-    let targetClass = nextClasses.find((item) => item.name.toLowerCase() === row.kelas.toLowerCase());
-    if (!targetClass) {
-      targetClass = { id: makeId("class"), name: row.kelas };
-      nextClasses.push(targetClass);
-      createdClasses += 1;
+    if (!row.className) {
+      skip("Kelas kosong");
+      continue;
     }
-
-    const duplicate = nextStudents.find(
-      (student) =>
-        student.classId === targetClass?.id &&
-        student.name.toLowerCase() === row.nama_siswa.toLowerCase() &&
-        (row.nis ? student.nis === row.nis : true)
-    );
-
-    if (duplicate) {
-      skippedRows += 1;
-      return;
+    const sameNis = row.nis ? byNis.get(row.nis) : undefined;
+    if (sameNis) {
+      skip(`NIS ${row.nis} sudah dipakai ${sameNis.name} (${classNameById(next.classes, sameNis.classId)})`);
+      continue;
     }
-
-    nextStudents.push({
+    let target = findClassByName(next.classes, row.className);
+    const sameName = target && byName.get(nameKey(target.id, row.name));
+    if (sameName && (!row.nis || !sameName.nis)) {
+      skip("Sudah ada di kelas ini");
+      continue;
+    }
+    if (!target) {
+      next = addClass(next, row.className);
+      target = findClassByName(next.classes, row.className)!;
+      newClasses.push(target);
+    }
+    const student: Student = {
       id: makeId("student"),
-      name: row.nama_siswa,
-      classId: targetClass.id,
+      name: row.name,
+      classId: target.id,
       nis: row.nis || undefined,
-      gender: row.jenis_kelamin || undefined,
-      note: row.catatan || undefined
+      gender: genderCode(row.gender) || undefined,
+      note: row.note || undefined
+    };
+    added.push(student);
+    if (student.nis) byNis.set(student.nis, student);
+    byName.set(nameKey(target.id, row.name), student);
+  }
+
+  return { data: { ...next, students: [...data.students, ...added] }, added, newClasses, skipped };
+}
+
+export async function createStudentTemplate() {
+  const workbook = await createWorkbook();
+  const sheet = workbook.addWorksheet("Template Siswa");
+  sheet.columns = [
+    { header: "nama_siswa", width: 30 },
+    { header: "kelas", width: 16 },
+    { header: "nis", width: 14, style: { numFmt: "@" } },
+    { header: "jenis_kelamin", width: 16 },
+    { header: "catatan", width: 28 }
+  ];
+  sheet.addRows([
+    ["Ahmad Fauzan", "Kelas 1A", "1001", "L", "Contoh, hapus baris ini"],
+    ["Aisyah Rahma", "Kelas 1A", "1002", "P", "Contoh, hapus baris ini"]
+  ]);
+  sheet.getRow(1).font = { name: "Calibri", size: 11, bold: true };
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
+  return toBytes(workbook);
+}
+
+// ---------------------------------------------------------------- export rekap
+
+export type Report = { kind: "daily"; date: string } | { kind: "monthly"; month: string } | { kind: "range"; range: DateRange };
+
+export const SUMMARY_HEADERS = [...STATUSES.map((status) => status.label), "Total Jam", "% Hadir"];
+
+export function reportTitle(report: Report) {
+  if (report.kind === "daily") return "Rekap Absensi Harian";
+  return report.kind === "monthly" ? "Rekap Absensi Bulanan" : "Rekap Absensi Per Periode";
+}
+
+export function reportPeriod(report: Report) {
+  if (report.kind === "daily") return formatLongDate(report.date);
+  if (report.kind === "monthly") return formatMonth(report.month);
+  return `${formatShortDate(report.range.from)} – ${formatShortDate(report.range.to)}`;
+}
+
+export function reportRange(report: Exclude<Report, { kind: "daily" }>) {
+  return report.kind === "monthly" ? monthRange(report.month) : report.range;
+}
+
+const STATUS_FILL: Partial<Record<AttendanceStatus, string>> = {
+  permission: "FFDCEBFA",
+  sick: "FFFDF0C8",
+  absent: "FFFBD9D5",
+  duty: "FFEAE2FB",
+  other: "FFE9EDF0"
+};
+
+/** Nama sheet Excel: maksimal 31 huruf, tanpa karakter khusus, dan tidak boleh kembar. */
+export function uniqueSheetName(name: string, used: string[]) {
+  const base = name.replace(/[\\/?*[\]:]/g, " ").replace(/^'+|'+$/g, "").trim() || "Kelas";
+  const taken = new Set(["history", ...used.map((item) => item.toLowerCase())]);
+  let candidate = base.slice(0, 31).trim();
+  for (let number = 2; taken.has(candidate.toLowerCase()); number += 1) {
+    const suffix = ` (${number})`;
+    candidate = base.slice(0, 31 - suffix.length).trim() + suffix;
+  }
+  return candidate;
+}
+
+export async function createReportWorkbook(data: AppData, report: Report, classIds: string[]) {
+  const workbook = await createWorkbook();
+  const border = { style: "thin" as const, color: { argb: "FFC4D1CC" } };
+
+  for (const classId of classIds) {
+    const className = classNameById(data.classes, classId);
+    const sheet = workbook.addWorksheet(uniqueSheetName(className, workbook.worksheets.map((item) => item.name)), {
+      pageSetup: { paperSize: 9, orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
     });
-    importedStudents += 1;
-  });
+    const { headers, rows, fills } = reportTable(data, report, classId);
 
-  const nextData = sortClassGroupsByName({
-    ...data,
-    classes: nextClasses,
-    students: nextStudents,
-    updatedAt: new Date().toISOString()
-  });
+    const info = [data.institutionName.trim(), reportTitle(report), `${className} · ${reportPeriod(report)}`].filter(Boolean);
+    info.forEach((line, index) => {
+      sheet.addRow([line]);
+      sheet.mergeCells(index + 1, 1, index + 1, headers.length);
+      sheet.getRow(index + 1).font = { name: "Calibri", bold: index < info.length - 1, size: index === 0 ? 14 : 11 };
+    });
+    sheet.addRow([]);
 
+    const headerRow = sheet.addRow(headers);
+    headerRow.font = { name: "Calibri", size: 11, bold: true };
+    headerRow.eachCell((cell) => {
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE3F0EA" } };
+    });
+    sheet.addRows(rows);
+
+    for (let line = headerRow.number; line <= headerRow.number + rows.length; line += 1) {
+      headers.forEach((_, index) => {
+        const cell = sheet.getCell(line, index + 1);
+        cell.border = { top: border, left: border, bottom: border, right: border };
+        cell.alignment = { vertical: "middle", horizontal: index === 1 ? "left" : "center", wrapText: true };
+        const fill = line > headerRow.number ? fills?.[line - headerRow.number - 1]?.[index] : undefined;
+        if (fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: fill } };
+        if (headers[index] === "% Hadir") cell.numFmt = "0%";
+      });
+    }
+    headers.forEach((header, index) => {
+      sheet.getColumn(index + 1).width = [5, 30, 14][index] ?? Math.max(12, Math.min(22, header.length + 4));
+    });
+    sheet.views = [{ state: "frozen", xSplit: 2, ySplit: headerRow.number }];
+    sheet.pageSetup.printTitlesRow = `${headerRow.number}:${headerRow.number}`;
+  }
+  return toBytes(workbook);
+}
+
+function reportTable(data: AppData, report: Report, classId: string) {
+  if (report.kind === "daily") {
+    const schedule = scheduleForSheet(data, report.date, classId);
+    const rows = buildDailyRows(data, report.date, classId, schedule);
+    return {
+      headers: ["No", "Nama Siswa", "NIS", ...schedule.slots.map((slot, index) => slot.name.trim() || `Slot ${index + 1}`)],
+      rows: rows.map((row, index) => [index + 1, row.student.name, row.student.nis ?? "", ...row.cells.map((cell) => cell ?? "–")]),
+      fills: rows.map((row) => [undefined, undefined, undefined, ...row.entries.map((entry) => entry && STATUS_FILL[entry.status])])
+    };
+  }
   return {
-    data: nextData,
-    result: { importedStudents, createdClasses, skippedRows, errors }
+    headers: ["No", "Nama Siswa", "NIS", ...SUMMARY_HEADERS],
+    rows: buildSummaryRows(data, reportRange(report), classId).map((row, index) => [
+      index + 1,
+      row.student.name,
+      row.student.nis ?? "",
+      ...STATUSES.map((status) => row.counts[status.key]),
+      row.total,
+      row.presentRate ?? ""
+    ])
   };
 }
 
-export function createStudentTemplateWorkbook() {
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet("Template Siswa");
-  sheet.columns = [
-    { header: "nama_siswa", key: "nama_siswa", width: 28 },
-    { header: "kelas", key: "kelas", width: 16 },
-    { header: "nis", key: "nis", width: 14 },
-    { header: "jenis_kelamin", key: "jenis_kelamin", width: 16 },
-    { header: "catatan", key: "catatan", width: 28 }
-  ];
-  sheet.addRows([
-    { nama_siswa: "Ahmad Fauzan", kelas: "Kelas 1A", nis: "1001", jenis_kelamin: "L", catatan: "" },
-    { nama_siswa: "Aisyah Rahma", kelas: "Kelas 1A", nis: "1002", jenis_kelamin: "P", catatan: "" }
-  ]);
-  sheet.getRow(1).font = { bold: true };
-  return workbook;
-}
-
-export function createDailyWorkbook(data: AppData, date: string, classId: string, scheduleId: string) {
-  const workbook = new ExcelJS.Workbook();
-  addDailyWorksheet(workbook, data, date, classId, scheduleId);
-  return workbook;
-}
-
-export function createDailyWorkbookForClasses(data: AppData, date: string, classIds: string[], scheduleId: string) {
-  const workbook = new ExcelJS.Workbook();
-  classIds.forEach((classId) => addDailyWorksheet(workbook, data, date, classId, scheduleId));
-  return workbook;
-}
-
-function addDailyWorksheet(workbook: ExcelJS.Workbook, data: AppData, date: string, classId: string, scheduleId: string) {
-  const rows = buildDailyRows(data, date, classId, scheduleId);
-  const sheet = workbook.addWorksheet(sheetName(classNameById(data.classes, classId), workbook.worksheets.length));
-  const headers = rows[0] ? Object.keys(rows[0]) : ["nama_siswa", "nis"];
-  sheet.columns = headers.map((header) => ({ header, key: header, width: Math.max(14, header.length + 4) }));
-  sheet.addRows(rows);
-  sheet.getRow(1).font = { bold: true };
-}
-
-export function createMonthlyWorkbook(data: AppData, monthKey: string, classId: string) {
-  const workbook = new ExcelJS.Workbook();
-  addMonthlyWorksheet(workbook, data, monthKey, classId);
-  return workbook;
-}
-
-export function createMonthlyWorkbookForClasses(data: AppData, monthKey: string, classIds: string[]) {
-  const workbook = new ExcelJS.Workbook();
-  classIds.forEach((classId) => addMonthlyWorksheet(workbook, data, monthKey, classId));
-  return workbook;
-}
-
-function addMonthlyWorksheet(workbook: ExcelJS.Workbook, data: AppData, monthKey: string, classId: string) {
-  const rows = buildMonthlyRows(data, monthKey, classId);
-  const sheet = workbook.addWorksheet(sheetName(classNameById(data.classes, classId), workbook.worksheets.length));
-  sheet.columns = [
-    { header: "nama_siswa", key: "nama_siswa", width: 28 },
-    { header: "nis", key: "nis", width: 14 },
-    { header: "hadir", key: "hadir", width: 10 },
-    { header: "izin", key: "izin", width: 10 },
-    { header: "sakit", key: "sakit", width: 10 },
-    { header: "alpa", key: "alpa", width: 10 },
-    { header: "tugas_piket", key: "tugas_piket", width: 14 },
-    { header: "lainnya", key: "lainnya", width: 10 },
-    { header: "total_jam", key: "total_jam", width: 12 }
-  ];
-  sheet.addRows(rows);
-  sheet.getRow(1).font = { bold: true };
-}
-
-export async function downloadWorkbook(workbook: ExcelJS.Workbook, fileName: string) {
-  const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-export function dailyFileName(data: AppData, date: string, classId: string) {
-  return `rekap-harian-${classNameById(data.classes, classId).replace(/\s+/g, "-").toLowerCase()}-${date}.xlsx`;
-}
-
-export function monthlyFileName(data: AppData, monthKey: string, classId: string) {
-  return `rekap-bulanan-${classNameById(data.classes, classId).replace(/\s+/g, "-").toLowerCase()}-${monthKey}.xlsx`;
-}
-
-export function dailyFileNameForClasses(data: AppData, date: string, classIds: string[]) {
-  return `rekap-harian-${classSelectionSlug(data, classIds)}-${date}.xlsx`;
-}
-
-export function monthlyFileNameForClasses(data: AppData, monthKey: string, classIds: string[]) {
-  return `rekap-bulanan-${classSelectionSlug(data, classIds)}-${monthKey}.xlsx`;
-}
-
-function classSelectionSlug(data: AppData, classIds: string[]) {
-  if (classIds.length === data.classes.length) return "semua-kelas";
-  if (classIds.length === 1) return classNameById(data.classes, classIds[0]).replace(/\s+/g, "-").toLowerCase();
-  return `${classIds.length}-kelas`;
-}
-
-function sheetName(name: string, index: number) {
-  const cleanName = name.replace(/[\\/?*\[\]:]/g, " ").trim() || `Kelas ${index + 1}`;
-  return cleanName.slice(0, 31);
+export function reportFileName(data: AppData, report: Report, classIds: string[]) {
+  const slug =
+    classIds.length === 1
+      ? classNameById(data.classes, classIds[0]).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "kelas"
+      : classIds.length === data.classes.length
+        ? "semua-kelas"
+        : `${classIds.length}-kelas`;
+  if (report.kind === "daily") return `rekap-harian-${slug}-${report.date}.xlsx`;
+  if (report.kind === "monthly") return `rekap-bulanan-${slug}-${report.month}.xlsx`;
+  return `rekap-periode-${slug}-${report.range.from}-sampai-${report.range.to}.xlsx`;
 }
