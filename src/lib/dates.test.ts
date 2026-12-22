@@ -1,9 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { addDays, formatLongDate, isValidDate, monthRange, semesterRange, todayIso } from "./dates";
 
-const originalZone = process.env.TZ;
 afterEach(() => {
-  process.env.TZ = originalZone;
+  vi.unstubAllEnvs();
 });
 
 describe("tanggal", () => {
@@ -12,7 +11,7 @@ describe("tanggal", () => {
     ["Asia/Makassar", "2026-12-21T23:00:00Z"],
     ["Asia/Jayapura", "2026-12-21T22:00:00Z"]
   ])("hari ini mengikuti jam setempat di %s", (zone, instant) => {
-    process.env.TZ = zone;
+    vi.stubEnv("TZ", zone);
     expect(todayIso(new Date(instant))).toBe("2026-12-22");
   });
 
