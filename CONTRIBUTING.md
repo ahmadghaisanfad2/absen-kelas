@@ -18,7 +18,7 @@ Terima kasih sudah tertarik membantu Absen Kelas.
 4. Jelaskan masalah yang diselesaikan dan cara mengeceknya.
 
 ```bash
-npm install
+npm ci
 npm test
 npm run build
 ```

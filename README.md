@@ -8,21 +8,20 @@ menginput dan merekap absensi siswa per jam pelajaran.
 Tujuan proyek ini sederhana: operator bisa menyalin data dari buku absen fisik ke aplikasi dengan cepat,
 tanpa backend, tanpa akun, dan tanpa biaya server.
 
+![Lembar input absensi](docs/screenshots/input-absensi.png)
+
 ## Fitur Utama
 
-- Aplikasi desktop untuk Windows dan macOS melalui Tauri.
-- Data tersimpan lokal di perangkat operator.
-- Kelola data kelas dan siswa.
-- Tambah siswa manual atau import dari Excel.
-- Atur pola jam pelajaran yang bisa dicustom admin.
-- Slot jam bisa ditandai sebagai wajib absen atau pemisah saja.
-- Input absensi per tanggal, kelas, siswa, dan jam pelajaran.
-- Tombol **Hadir Semua** untuk mempercepat input harian.
-- Edit status spesifik per siswa per jam.
-- Status bawaan: Hadir, Izin, Sakit, Alpa, Tugas/Piket, dan Lainnya.
-- Catatan opsional untuk detail seperti sakit, tugas, atau kegiatan khusus.
-- Export rekap harian dan bulanan ke Excel.
-- Backup dan restore data lokal.
+- **Input secepat buku absen.** Satu lembar per kelas dan tanggal. Klik **Hadir Semua**, lalu ubah yang berbeda.
+  Bisa juga lewat keyboard: `H` Hadir, `I` Izin, `S` Sakit, `A` Alpa, `T` Tugas/Piket, `L` Lainnya.
+- **Pola jam sesuai sekolah.** Buat beberapa pola (hari biasa, Jumat, Ramadhan) yang terpilih otomatis sesuai hari.
+  Istirahat dan jam pemisah tidak ikut diabsen.
+- **Import siswa dari Excel**, dengan pratinjau dan penjelasan untuk baris yang dilewati.
+- **Rekap harian, bulanan, atau per periode** ke Excel, satu sheet per kelas, lengkap dengan persentase kehadiran.
+- **Tersimpan otomatis di komputer sendiri**, dengan cadangan harian serta backup ke file untuk flashdisk atau pindah komputer.
+- Berjalan di Windows dan macOS, tanpa internet dan tanpa akun.
+
+![Rekap bulanan](docs/screenshots/rekap.png)
 
 ## Kenapa Open Source?
 
@@ -40,13 +39,13 @@ Download installer terbaru dari halaman
 
 Download file `.exe` atau `.msi`, lalu jalankan installer seperti aplikasi Windows biasa.
 Jika Windows SmartScreen menampilkan peringatan karena aplikasi ini masih baru, pastikan file berasal
-dari halaman release resmi, lalu pilih opsi untuk tetap menjalankan installer.
+dari halaman release resmi, lalu klik **More info** dan **Run anyway**.
 
 ### macOS
 
 Download file `.dmg`, buka, lalu drag **Absen Kelas.app** ke folder **Applications**.
 
-Catatan penting: build macOS v0.1.x belum ditandatangani dan belum dinotarize oleh Apple karena proyek
+Catatan penting: build macOS belum ditandatangani dan belum dinotarize oleh Apple karena proyek
 ini masih open source awal dan belum memakai akun Apple Developer berbayar. Karena itu macOS Gatekeeper
 bisa menampilkan pesan seperti **"Absen Kelas" Not Opened** atau **Apple could not verify "Absen Kelas"
 is free of malware**.
@@ -69,7 +68,14 @@ Kolom opsional:
 | --- | --- | --- |
 | 1001 | L | Ketua kelas |
 
-Aplikasi juga menyediakan tombol download template dari halaman **Data Siswa**.
+Judul kolom lain yang umum seperti `Nama`, `NISN`, atau `L/P` juga dikenali. Template siap pakai tersedia di
+halaman **Data Siswa**.
+
+## Lokasi Data
+
+Buka lewat **Pengaturan → Buka folder data**. Folder `data` berisi data utama dan satu file absensi per bulan,
+folder `cadangan` berisi 20 cadangan otomatis terakhir. Untuk pindah komputer, pakai **Simpan backup** lalu
+**Pulihkan dari file** di komputer baru.
 
 ## Menjalankan di Mode Development
 
@@ -107,19 +113,18 @@ Repo ini sudah menyiapkan GitHub Actions di `.github/workflows/release.yml`.
 Cara release:
 
 ```bash
-git tag v0.1.13
-git push origin v0.1.13
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 GitHub Actions akan membangun installer macOS dan Windows, menerbitkan release publik, lalu memakai
 `docs/release-notes-vX.Y.Z.md` sebagai update log. Pastikan file release notes dibuat sebelum tag
-dipush supaya user bisa langsung melihat perubahan dan download asset terbaru.
+dipush, dan versinya sudah sama di `package.json`, `src-tauri/Cargo.toml`, dan `src-tauri/tauri.conf.json`, supaya user bisa langsung melihat perubahan dan download asset terbaru.
 
 ## Roadmap Singkat
 
-- v0.1: Offline single-computer app, input absensi per jam, import siswa, export harian/bulanan.
-- v0.2: Bulk edit, filter siswa, dan format rekap tambahan.
-- v0.3: Opsi database lokal yang lebih kuat atau sync opsional tanpa mengubah prinsip offline-first.
+- Format rekap tambahan sesuai kebutuhan sekolah.
+- Sync opsional antar komputer tanpa mengubah prinsip offline-first.
 
 ## Lisensi
 

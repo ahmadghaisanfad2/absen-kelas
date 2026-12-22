@@ -1,32 +1,13 @@
+import { fillPresent, setEntries } from "./attendance";
 import { todayIso } from "./dates";
-import type { AppData } from "./types";
+import type { AppData, SchedulePattern } from "./types";
 
-const now = new Date().toISOString();
-
-export const seedData: AppData = {
-  classes: [
-    { id: "class_1a", name: "Kelas 1A", description: "Contoh kelas awal" },
-    { id: "class_2a", name: "Kelas 2A", description: "Contoh kelas awal" }
-  ],
-  students: [
-    { id: "student_ahmad", name: "Ahmad Fauzan", classId: "class_1a", nis: "1001", gender: "L" },
-    { id: "student_aisyah", name: "Aisyah Rahma", classId: "class_1a", nis: "1002", gender: "P" },
-    { id: "student_bilal", name: "Bilal Hannan", classId: "class_1a", nis: "1003", gender: "L" },
-    { id: "student_nadia", name: "Nadia Zahra", classId: "class_2a", nis: "2001", gender: "P" },
-    { id: "student_zaki", name: "Zaki Mubarak", classId: "class_2a", nis: "2002", gender: "L" }
-  ],
-  studentOrderByClass: {
-    class_1a: ["student_ahmad", "student_aisyah", "student_bilal"],
-    class_2a: ["student_nadia", "student_zaki"]
-  },
-  studentSortModeByClass: {
-    class_1a: "az",
-    class_2a: "az"
-  },
-  schedulePatterns: [
+function defaultPatterns(): SchedulePattern[] {
+  return [
     {
       id: "schedule_regular",
       name: "Hari Biasa",
+      days: [0, 1, 2, 3, 4, 6],
       slots: [
         { id: "slot_1", name: "Jam 1", isAttendanceTracked: true },
         { id: "slot_2", name: "Jam 2", isAttendanceTracked: true },
@@ -41,6 +22,7 @@ export const seedData: AppData = {
     {
       id: "schedule_friday",
       name: "Jumat",
+      days: [5],
       slots: [
         { id: "slot_f1", name: "Jam 1", isAttendanceTracked: true },
         { id: "slot_f2", name: "Jam 2", isAttendanceTracked: true },
@@ -49,24 +31,69 @@ export const seedData: AppData = {
         { id: "slot_f4", name: "Jam 4", isAttendanceTracked: true }
       ]
     }
+  ];
+}
+
+/** Titik awal pemasangan baru: belum ada siswa, pola jam umum sudah siap diubah. */
+export function createEmptyData(): AppData {
+  return {
+    institutionName: "",
+    classes: [],
+    students: [],
+    studentOrderByClass: {},
+    studentSortModeByClass: {},
+    schedulePatterns: defaultPatterns(),
+    activeSchedulePatternId: "schedule_regular",
+    attendance: {}
+  };
+}
+
+const DEMO_STUDENTS: Record<string, Array<[string, string]>> = {
+  class_1a: [
+    ["Ahmad Fauzan", "L"],
+    ["Aisyah Rahma", "P"],
+    ["Bilal Hannan", "L"],
+    ["Fatimah Azzahra", "P"],
+    ["Hasan Basri", "L"],
+    ["Khadijah Salma", "P"],
+    ["Luqman Hakim", "L"],
+    ["Maryam Safitri", "P"]
   ],
-  attendance: {},
-  activeSchedulePatternId: "schedule_regular",
-  updatedAt: now
+  class_2a: [
+    ["Ibrahim Yusuf", "L"],
+    ["Nadia Zahra", "P"],
+    ["Rafi Ramadhan", "L"],
+    ["Safiyyah Nur", "P"],
+    ["Umar Abdillah", "L"],
+    ["Zaki Mubarak", "L"]
+  ]
 };
 
-for (const student of seedData.students.filter((item) => item.classId === "class_1a")) {
-  for (const slot of seedData.schedulePatterns[0].slots.filter((item) => item.isAttendanceTracked)) {
-    const id = `${todayIso()}:class_1a:${student.id}:${slot.id}` as const;
-    seedData.attendance[id] = {
-      id,
-      date: todayIso(),
-      classId: "class_1a",
-      studentId: student.id,
-      slotId: slot.id,
-      status: student.id === "student_bilal" && slot.id === "slot_1" ? "duty" : "present",
-      note: student.id === "student_bilal" && slot.id === "slot_1" ? "Piket gerbang" : undefined,
-      updatedAt: now
-    };
-  }
+/** Data contoh untuk mencoba aplikasi. Semua nama fiktif. */
+export function createDemoData(date = todayIso()): AppData {
+  const base: AppData = {
+    ...createEmptyData(),
+    institutionName: "Sekolah Contoh",
+    classes: [
+      { id: "class_1a", name: "Kelas 1A" },
+      { id: "class_2a", name: "Kelas 2A" }
+    ],
+    students: Object.entries(DEMO_STUDENTS).flatMap(([classId, students]) =>
+      students.map(([name, gender], index) => ({
+        id: `student_${classId}_${index + 1}`,
+        name,
+        classId,
+        nis: `${classId === "class_1a" ? 1 : 2}${String(index + 1).padStart(3, "0")}`,
+        gender
+      }))
+    )
+  };
+  const schedule = base.schedulePatterns.find((pattern) => pattern.days.includes(new Date(`${date}T00:00:00`).getDay()))!;
+  const [first, second] = schedule.slots;
+  const withExceptions = setEntries(base, date, "class_1a", [
+    { studentId: "student_class_1a_3", slotId: first.id, entry: { status: "duty", note: "Piket gerbang" } },
+    { studentId: "student_class_1a_6", slotId: first.id, entry: { status: "sick" } },
+    { studentId: "student_class_1a_6", slotId: second.id, entry: { status: "sick" } }
+  ]);
+  return fillPresent(withExceptions, date, "class_1a", schedule).data;
 }
